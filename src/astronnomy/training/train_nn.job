@@ -57,7 +57,7 @@ PARAMS=$(sed -n "${SLURM_ARRAY_TASK_ID}p" $PARAM_FILE)
 config_path="astronnomy/training/config.yaml"
 
 # Execute your Python script with the given parameters
-cmd="python -m astronnomy.training.train_nn_wandb $config_path dataloader.dataset_root=$DATA_TRAINDATA_PATH $PARAMS reproducibility.seed=43"
+cmd="python -m astronnomy.training.train_nn $config_path reproducibility.seed=43 $PARAMS"
 echo $cmd
 eval $cmd
 

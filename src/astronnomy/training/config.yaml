@@ -47,6 +47,8 @@ logging:
     save_code: true
   log_dir: grid_search_augment_tokens
   log_frequency: 10
+  # Re-evaluate the best checkpoint under ~11 augmentation variants after training
+  augment_eval: true
 
 reproducibility:
   seed: 42

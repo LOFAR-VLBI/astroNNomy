@@ -1,6 +1,5 @@
 import os
 import torch
-from torch.utils.tensorboard import SummaryWriter
 from pathlib import Path
 from functools import partial, lru_cache
 from torchvision.transforms import v2
@@ -10,7 +9,7 @@ from torch.nn.functional import interpolate
 import torcheval.metrics.functional as tef
 import random
 import wandb
-from sklearn.metrics import PrecisionRecallDisplay
+from sklearn.metrics import ConfusionMatrixDisplay, PrecisionRecallDisplay
 import matplotlib.pyplot as plt
 
 
@@ -133,40 +132,14 @@ def get_logging_dir(logging_root: str, /, **kwargs):
     return str(logging_dir.resolve())
 
 
-def get_tensorboard_logger(logging_dir):
-    writer = SummaryWriter(log_dir=str(logging_dir))
-
-    # writer.add_hparams()
-
-    return writer
-
-
 def merge_metrics(suffix, **kwargs):
     return {f"{k}/{suffix}": v for k, v in kwargs.items()}
 
 
-def write_metrics(writer, metrics: dict, global_step: int):
-    for metric_name, value in metrics.items():
-        if isinstance(value, tuple):
-            probs, labels = value
-            writer_fn = partial(
-                writer.add_pr_curve,
-                labels=labels,
-                predictions=probs,
-            )
-        else:
-            writer_fn = partial(writer.add_scalar, scalar_value=value)
-
-        writer_fn(tag=metric_name, global_step=global_step)
-
-
 def wb_write_metrics(metrics: dict, global_step: int):
-    additional_metrics = {}
     for metric_name, value in metrics.items():
         if "pr_curve" in metric_name and isinstance(value, tuple):
             preds, targets = value
-            preds = preds.cpu()
-            targets = targets.cpu()
             fig, ax = plt.subplots()
             PrecisionRecallDisplay.from_predictions(
                 targets.cpu(),
@@ -178,8 +151,61 @@ def wb_write_metrics(metrics: dict, global_step: int):
             metrics[metric_name] = wandb.Image(fig)
             plt.close(fig)  # Close the figure to avoid memory leaks
 
-    else:
-        wandb.log(metrics | additional_metrics, step=global_step)
+        elif "confusion_matrix" in metric_name and isinstance(value, tuple):
+            probs, targets = value
+            fig, ax = plt.subplots()
+            ConfusionMatrixDisplay.from_predictions(
+                targets.cpu(),
+                (probs >= 0.5).to(probs.dtype).cpu(),
+                # labels= keeps it 2x2 even when a split holds only one class
+                labels=[0, 1],
+                display_labels=["continue", "stop"],
+                cmap="Blues",
+                colorbar=False,
+                ax=ax,
+            )
+            metrics[metric_name] = wandb.Image(fig)
+            plt.close(fig)
+
+    wandb.log(metrics, step=global_step)
+
+
+def _wandb_config(config):
+    """
+    Config as plain python: main() puts the mean/std tensors in data_transforms, and wandb's
+    config serializer should not be handed torch tensors.
+    """
+    return {
+        section: {
+            key: value.tolist() if isinstance(value, torch.Tensor) else value
+            for key, value in values.items()
+        }
+        for section, values in vars(config).items()
+    }
+
+
+def setup_wandb(config, model, logging_dir, log_freq):
+    wandb.login()
+    # version_<jobid>_<taskid>__<model kwargs>, the versioning get_logging_dir already does
+    run_name = Path(logging_dir).name
+    wandb.init(
+        config=_wandb_config(config),
+        name=run_name,
+        # version_<jobid>: keeps one slurm array sweep together
+        group=run_name.split("__")[0].rsplit("_", 1)[0],
+        **config.logging["wandb"],
+    )
+    wandb.watch(model, log="gradients", log_freq=log_freq)
+
+
+def log_checkpoint(checkpoint_path):
+    """
+    Upload a checkpoint as a wandb artifact. Named after the run id, since run names contain
+    characters that artifact names don't allow.
+    """
+    wandb.log_model(
+        path=checkpoint_path, name=f"ckpt-{wandb.run.id}", aliases=["best"]
+    )
 
 
 @torch.no_grad()
@@ -201,7 +227,13 @@ def log_metrics(
         bce_loss=loss,
         au_pr_curve=ap,
         **(
-            {"pr_curve": (probs.to(torch.float32), targets.to(torch.float32))}
+            {
+                "pr_curve": (probs.to(torch.float32), targets.to(torch.float32)),
+                "confusion_matrix": (
+                    probs.to(torch.float32),
+                    targets.to(torch.float32),
+                ),
+            }
             if "training" not in log_suffix
             else {}
         ),
@@ -260,6 +292,69 @@ def get_transforms(
     if transform_group != "C1" and not val:
         transforms.append(v2.RandomHorizontalFlip(p=0.5))
     return v2.Compose(transforms)
+
+
+def get_augment_transforms(
+    transform_group: str = "C1",
+    crop: bool = False,
+    resize_min: int = 0,
+    resize_max: int = 0,
+    resize_val: int = 560,
+    mean: float = 0,
+    std: float = 1,
+    noise_sigma: float = 0.0,
+    **kwargs,
+):
+    """
+    A transform per augmentation variant, to measure how much the model's predictions and
+    features move when the input is transformed. Returns (variants, val_transform).
+    """
+
+    transforms = {}
+    val_transforms = get_transforms(
+        transform_group=transform_group,
+        crop=crop,
+        resize_val=resize_val,
+        resize_min=resize_min,
+        resize_max=resize_max,
+        mean=mean,
+        std=std,
+        noise_sigma=noise_sigma,
+        val=True,
+    )
+
+    for group, crop_aug in [
+        ("C1", False),
+        ("C1", True),
+        ("D4", False),
+        ("D4", True),
+        ("O2", True),
+    ]:
+
+        transforms[f"group={group}, crop={crop_aug}"] = get_transforms(
+            transform_group=group,
+            crop=crop_aug,
+            resize_min=resize_val,
+            resize_max=resize_val,
+            mean=mean,
+            std=std,
+            noise_sigma=noise_sigma,
+            val=False,
+        )
+
+    for resize in range(224, 1344 + 1, 224):
+        transforms[f"resize={resize}"] = get_transforms(
+            transform_group="C1",
+            crop=crop,
+            resize_min=resize,
+            resize_max=resize,
+            mean=mean,
+            std=std,
+            noise_sigma=noise_sigma,
+            val=False,
+        )
+
+    return transforms, val_transforms
 
 
 def set_seed(seed):

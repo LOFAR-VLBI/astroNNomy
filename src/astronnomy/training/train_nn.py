@@ -1,6 +1,7 @@
 import argparse
 from argparse import Namespace
 import yaml
+import wandb
 import warnings
 from functools import partial
 from pathlib import Path
@@ -12,14 +13,17 @@ from tqdm import tqdm
 from .models import ImagenetTransferLearning
 from .utils import (
     get_logging_dir,
-    get_tensorboard_logger,
     log_metrics,
-    write_metrics,
+    wb_write_metrics,
     label_smoother,
     get_transforms,
+    get_augment_transforms,
     set_seed,
     save_checkpoint,
+    load_checkpoint,
     get_optimizer,
+    setup_wandb,
+    log_checkpoint,
 )
 from .data import get_dataloaders, prepare_data
 
@@ -32,7 +36,6 @@ def main(
 
     device = torch.device("cuda")
 
-
     model: nn.Module = ImagenetTransferLearning(
         **config.model,
         # not part of config.model: it would land in the run dir name and the checkpoint
@@ -43,8 +46,6 @@ def main(
         str(Path.cwd() / config.logging["log_dir"]),
         **config.model,
     )
-
-    writer = get_tensorboard_logger(logging_dir)
 
     # noinspection PyArgumentList
     model.to(device=device, memory_format=torch.channels_last)
@@ -77,9 +78,7 @@ def main(
                     val=bool(val),
                 ),
             ),
-            metrics_logger=partial(
-                log_metrics, write_metrics_f=partial(write_metrics, writer=writer)
-            ),
+            metrics_logger=partial(log_metrics, write_metrics_f=wb_write_metrics),
         )
         for val, step_f in enumerate([train_step, val_step])
     )
@@ -109,6 +108,9 @@ def main(
     global_step = 0  # make it a tensor so we can do in-place edits
 
     best_results = {}
+    checkpoint_path = None
+
+    setup_wandb(config, model, logging_dir, logging_interval)
 
     n_epochs = config.training["epochs"]
     for epoch in range(n_epochs):
@@ -118,7 +120,8 @@ def main(
         if val_loss < best_val_loss:
             best_results["logits"] = logits.clone()
             best_results["targets"] = targets.clone()
-            checkpoint_saver(global_step=global_step)
+            checkpoint_path = checkpoint_saver(global_step=global_step)
+            log_checkpoint(checkpoint_path)
             best_val_loss = val_loss
 
         with torch.no_grad():
@@ -128,11 +131,100 @@ def main(
                 targets=best_results["targets"],
                 global_step=global_step,
                 log_suffix="validation_best",
-                write_metrics_f=partial(write_metrics, writer=writer),
+                write_metrics_f=wb_write_metrics,
             )
 
-    writer.flush()
-    writer.close()
+    if config.logging.get("augment_eval") and checkpoint_path is not None:
+        print("Validation runs:")
+        with torch.no_grad():
+            best_model = load_checkpoint(checkpoint_path)["model"]
+            augment_transforms, val_transforms = get_augment_transforms(
+                **config.data_transforms,
+            )
+            aug_val_step(
+                model=best_model,
+                val_dataloader=val_dataloader,
+                global_step=global_step,
+                metrics_logger=partial(log_metrics, write_metrics_f=wb_write_metrics),
+                aug_prep_dict={
+                    key: partial(prepare_data, device=device, transform=transform)
+                    for key, transform in augment_transforms.items()
+                },
+                val_prep_f=partial(
+                    prepare_data, device=device, transform=val_transforms
+                ),
+            )
+
+    wandb.run.finish()
+
+
+@torch.no_grad()
+def aug_val_step(
+    model, val_dataloader, global_step, metrics_logger, aug_prep_dict, val_prep_f
+):
+    """
+    Re-evaluate a trained model under each augmentation variant, against its own prediction on
+    the un-augmented image, to see how far predictions and features move.
+    """
+    val_losses, val_logits, val_targets, val_pred_errors, val_feature_error = (
+        {key: [] for key in aug_prep_dict},
+        {key: [] for key in aug_prep_dict},
+        {key: [] for key in aug_prep_dict},
+        {key: [] for key in aug_prep_dict},
+        {key: [] for key in aug_prep_dict},
+    )
+
+    model.eval()
+    for i, (data, labels) in tqdm(
+        enumerate(val_dataloader),
+        desc="Validate augmentation",
+        total=len(val_dataloader),
+    ):
+        val_data, _ = val_prep_f(data, labels)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            base_features = model.feature_extractor(model.lift(val_data))
+            base_preds = torch.sigmoid(model.classifier(base_features).flatten())
+        for key, prep_f in aug_prep_dict.items():
+            aug_data, aug_labels = prep_f(data, labels)
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                features = model.feature_extractor(model.lift(aug_data))
+                feature_error = torch.nn.functional.mse_loss(
+                    features.clone(), base_features, reduction="none"
+                ).mean(dim=1)
+                logits = model.classifier(features).flatten()
+                loss = binary_cross_entropy_with_logits(
+                    logits,
+                    aug_labels,
+                    pos_weight=torch.as_tensor(val_dataloader.dataset.label_ratio),
+                )
+            pred_error = (torch.sigmoid(logits) - base_preds).abs()
+            val_losses[key].append(loss)
+            val_logits[key].append(logits.clone())
+            val_targets[key].append(aug_labels)
+            val_pred_errors[key].append(pred_error)
+            val_feature_error[key].append(feature_error)
+
+    for key in aug_prep_dict:
+        losses, logits, targets, errors, feature_errors = map(
+            torch.concatenate,
+            (
+                val_losses[key],
+                val_logits[key],
+                val_targets[key],
+                val_pred_errors[key],
+                val_feature_error[key],
+            ),
+        )
+
+        metrics_logger(
+            loss=losses.mean(),
+            logits=logits,
+            targets=targets,
+            symmetry_error=errors.mean(),
+            feature_error=feature_errors.mean(),
+            global_step=global_step,
+            log_suffix=f"aug_{key}",
+        )
 
 
 @torch.no_grad()
