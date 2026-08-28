@@ -54,21 +54,12 @@ class RotateAndCrop:
 
 
 class ResizeAndNoise:
-    def __init__(self, resize=0):
+    def __init__(self, resize=0, noise_sigma=0.0):
         self.resize = resize
+        self.noise_sigma = noise_sigma
 
     def __call__(self, x):
-        *_, h, w = x.shape
-        resize_factor = self.resize / h
-        sigma = 0.5 * resize_factor
-        x = x + torch.randn_like(x) * sigma
-        x = interpolate(
-            x,
-            size=(self.resize, self.resize),
-            mode="bilinear",
-            align_corners=False,
-        )
-        return x
+        return resize_and_noise(x, self.resize, self.noise_sigma)
 
     def __repr__(self):
         attrs = ", ".join(f"{k}={v}" for k, v in self.__dict__.items())
@@ -76,26 +67,49 @@ class ResizeAndNoise:
 
 
 class RandomResizeAndNoise:
-    def __init__(self, resize_min=0, resize_max=0):
+    def __init__(self, resize_min=0, resize_max=0, noise_sigma=0.0):
         self.sizes = list(range(resize_min, resize_max + 1, 56))
+        self.noise_sigma = noise_sigma
 
     def __call__(self, x):
-        *_, h, w = x.shape
         size = np.random.choice(self.sizes)
-        resize_factor = size / h
-        sigma = 0.5 * resize_factor
-        x = x + torch.randn_like(x) * sigma
-        x = interpolate(
-            x,
-            size=(size, size),
-            mode="bilinear",
-            align_corners=False,
-        )
-        return x
+        return resize_and_noise(x, size, self.noise_sigma)
 
     def __repr__(self):
         attrs = ", ".join(f"{k}={v}" for k, v in self.__dict__.items())
         return f"{self.__class__.__name__}({attrs})"
+    
+def resize_and_noise(x, size, noise_sigma=0.0):
+    """
+    Resample to `size`, then optionally add Gaussian noise.
+
+    antialias=True is the low-pass prefilter that keeps decimation from aliasing high-frequency
+    power into the image (torch's equivalent of skimage's anti_aliasing_sigma=(s-1)/2); it is a
+    no-op when upsampling. noise_sigma is an absolute SNR-jitter augmentation, applied after the
+    resample so its magnitude is the one the network actually sees.
+    """
+    *_, h, w = x.shape
+    if size != h or size != w:
+        if x.dtype in (torch.float32, torch.float64):
+            x = interpolate(
+                x, size=(size, size), mode="bilinear", antialias=True, align_corners=False
+            )
+        else:
+            # bilinear+antialias is not implemented for the reduced-precision types
+            x = interpolate(
+                x.to(torch.float32),
+                size=(size, size),
+                mode="bilinear",
+                antialias=True,
+                align_corners=False,
+            ).to(x.dtype)
+
+    if noise_sigma:
+        # generate in float32: torch has no vectorized normal kernel for bfloat16/float16
+        noise = torch.randn(x.shape, device=x.device, dtype=torch.float32).to(x.dtype)
+        x = x + noise * noise_sigma
+
+    return x
 
 
 def get_logging_dir(logging_root: str, /, **kwargs):
@@ -217,6 +231,7 @@ def get_transforms(
     resize_val: int = 560,
     mean: float = 0,
     std: float = 1,
+    noise_sigma: float = 0.0,
     val: bool = False,
     **kwargs,
 ):
@@ -240,7 +255,7 @@ def get_transforms(
         transforms.append(RotateAndCrop(rotate=transform_group == "O2"))
 
     if resize_min and resize_max:
-        transforms.append(RandomResizeAndNoise(resize_min, resize_max))
+        transforms.append(RandomResizeAndNoise(resize_min, resize_max, noise_sigma))
 
     if transform_group != "C1" and not val:
         transforms.append(v2.RandomHorizontalFlip(p=0.5))

@@ -24,6 +24,9 @@ dinov3:
 dataloader:
   dataset_root: /scratch-shared/CORTEX/public.spider.surfsara.nl/lofarvwf/jdejong/CORTEX/calibrator_selection_robertjan/cnn_data/
   batch_size: 32
+  # Where dataset statistics are cached. Empty -> $ASTRONNOMY_CACHE_DIR, else
+  # ~/.cache/astronnomy/dataset_stats. Set this when dataset_root is read-only.
+  cache_dir: ""
 
 optimizer:
   lr: 0.0001
@@ -34,6 +37,8 @@ data_transforms:
   resize_val : 560
   transform_group: O2
   normalize: true
+  # Absolute sigma of the SNR-jitter augmentation, added after resampling. 0 disables it.
+  noise_sigma: 0.0
 
 logging:
   wandb:

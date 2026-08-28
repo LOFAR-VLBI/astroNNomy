@@ -52,15 +52,7 @@ PARAMS=$(sed -n "${SLURM_ARRAY_TASK_ID}p" $PARAM_FILE)
 #     EPOCHS="120"
 # fi
 
-DATA_INPUT_PATH="/scratch-shared/CORTEX/"
-# find $DATA_INPUT_PATH -name '*npz' | xargs -n 1 -P 18 -i rsync -R {} '/dev/shm/'
 
-DATA_PATH="/scratch-shared/CORTEX/public.spider.surfsara.nl/lofarvwf/jdejong/CORTEX/calibrator_selection_robertjan/cnn_data/"
-
-find $DATA_PATH -type f -name "*.npz" | xargs -n 1 -P 8 -i rsync -R {} /dev/shm
-find $DATA_PATH -type d -name "_cache" | xargs -n 1 -P 8 -I {} rsync -aR {}/ /dev/shm
-
-DATA_TRAINDATA_PATH="/dev/shm$DATA_PATH"
 
 config_path="astronnomy/training/config.yaml"
 

@@ -55,7 +55,7 @@ def seed_worker(worker_id):
     random.seed(worker_seed)
 
 
-def get_dataloaders(dataset_root, batch_size):
+def get_dataloaders(dataset_root, batch_size, cache_dir=None):
     num_workers = min(18, len(os.sched_getaffinity(0)))
 
     prefetch_factor, persistent_workers = (
@@ -70,7 +70,7 @@ def get_dataloaders(dataset_root, batch_size):
 
     loaders = tuple(
         MultiEpochsDataLoader(
-            dataset=FitsDataset(dataset_root, mode=mode),
+            dataset=FitsDataset(dataset_root, mode=mode, cache_dir=cache_dir),
             batch_size=batch_size,
             num_workers=num_workers,
             prefetch_factor=prefetch_factor,
