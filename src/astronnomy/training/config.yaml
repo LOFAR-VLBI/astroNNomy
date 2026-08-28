@@ -11,7 +11,7 @@ model:
   use_compile: false
 
 training:
-  epochs: 60
+  epochs: 20
   label_smoothing: 0.1
   stochastic_smoothing: false
 
@@ -22,7 +22,7 @@ dinov3:
   weights: /projects/prjs1845/dinov3_model_weights
 
 dataloader:
-  dataset_root: /scratch-shared/CORTEX/public.spider.surfsara.nl/lofarvwf/jdejong/CORTEX/calibrator_selection_robertjan/cnn_data/
+  dataset_root: /projects/prjs1845/fits_processed/
   batch_size: 32
   # Where dataset statistics are cached. Empty -> $ASTRONNOMY_CACHE_DIR, else
   # ~/.cache/astronnomy/dataset_stats. Set this when dataset_root is read-only.
@@ -39,13 +39,14 @@ data_transforms:
   normalize: true
   # Absolute sigma of the SNR-jitter augmentation, added after resampling. 0 disables it.
   noise_sigma: 0.0
+  pre_sample: 1024
 
 logging:
   wandb:
     mode: online
-    project: astroNNomy_augment_tokens_2
+    project: DINOV3_comparison
     save_code: true
-  log_dir: grid_search_augment_tokens
+  log_dir: DINOV3_comparison
   log_frequency: 10
   # Re-evaluate the best checkpoint under ~11 augmentation variants after training
   augment_eval: true
