@@ -277,7 +277,10 @@ def load_checkpoint(ckpt_path, device="cuda"):
 
     config = ckpt_dict["config"]
 
-    model = ckpt_dict["model"](**config.model).to(device)
+    model = ckpt_dict["model"](
+        **config.model,
+        dinov3_weights=vars(config).get("dinov3", {}).get("weights"),
+    ).to(device)
 
     model.load_state_dict(ckpt_dict["model_state_dict"], strict=False)
 

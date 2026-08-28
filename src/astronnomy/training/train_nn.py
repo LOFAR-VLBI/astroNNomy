@@ -32,7 +32,12 @@ def main(
 
     device = torch.device("cuda")
 
-    model: nn.Module = ImagenetTransferLearning(**config.model)
+
+    model: nn.Module = ImagenetTransferLearning(
+        **config.model,
+        # not part of config.model: it would land in the run dir name and the checkpoint
+        dinov3_weights=vars(config).get("dinov3", {}).get("weights"),
+    )
 
     logging_dir = get_logging_dir(
         str(Path.cwd() / config.logging["log_dir"]),
@@ -244,6 +249,16 @@ def sanity_check_config(config):
         config.data_transforms["resize_min"] = resize
         config.data_transforms["resize_max"] = resize
 
+    if (
+        "dinov3" in config.model["model_name"]
+        and config.data_transforms["resize_min"] == 0
+        and config.data_transforms["resize_max"] == 0
+    ):
+        resize = 640
+        print(f"\n#######\nSetting resize to {resize} for DINOv3 (patch size 16)\n######\n")
+        config.data_transforms["resize_min"] = resize
+        config.data_transforms["resize_max"] = resize
+
     assert (
         config.data_transforms["resize_max"] >= 0
         and config.data_transforms["resize_min"] >= 0
@@ -258,9 +273,11 @@ def sanity_check_config(config):
             and config.data_transforms["resize_min"] > 0
         ), "If one of resize_min or resize_max is positive, both must be positive"
 
-    if config.model["use_lora"] and not "dinov2" in config.model["model_name"]:
+    if config.model["use_lora"] and not (
+        "dinov2" in config.model["model_name"] or "dinov3" in config.model["model_name"]
+    ):
         warnings.warn(
-            "Warning: LoRA is only supported for Dino V2 models. Ignoring setting....\n",
+            "Warning: LoRA is only supported for DINOv2/DINOv3 models. Ignoring setting....\n",
             UserWarning,
         )
         config.model["use_lora"] = False
@@ -268,19 +285,27 @@ def sanity_check_config(config):
     if config.model["lora_alpha"] is None:
         config.model["lora_alpha"] = config.model["lora_rank"] * 2
 
-    assert (
-        config.data_transforms["resize_min"] % 56 == 0
-        or config.model["model_name"] != "dino_v2"
-    ), "resizing must be a multiple of 14 for Dino V2 models (8 for efficiency, 14 for patch size)"
-    assert (
-        config.data_transforms["resize_max"] % 56 == 0
-        or config.model["model_name"] != "dino_v2"
-    ), "resizing must be a multiple of 14 for Dino V2 models (8 for efficiency, 14 for patch size)"
+    if "dinov2" in config.model["model_name"]:
+        assert (
+            config.data_transforms["resize_min"] % 56 == 0
+        ), "resizing must be a multiple of 56 for Dino V2 models (8 for efficiency, 14 for patch size)"
+        assert (
+            config.data_transforms["resize_max"] % 56 == 0
+        ), "resizing must be a multiple of 56 for Dino V2 models (8 for efficiency, 14 for patch size)"
+        assert (
+            config.data_transforms["resize_val"] % 56 == 0
+        ), "resizing must be a multiple of 56 for Dino V2 models (8 for efficiency, 14 for patch size)"
 
-    assert (
-        config.data_transforms["resize_val"] % 56 == 0
-        or config.model["model_name"] != "dino_v2"
-    ), "resizing must be a multiple of 14 for Dino V2 models (8 for efficiency, 14 for patch size)"
+    if "dinov3" in config.model["model_name"]:
+        assert (
+            config.data_transforms["resize_min"] % 16 == 0
+        ), "resizing must be a multiple of 16 for DINOv3 models (patch size 16)"
+        assert (
+            config.data_transforms["resize_max"] % 16 == 0
+        ), "resizing must be a multiple of 16 for DINOv3 models (patch size 16)"
+        assert (
+            config.data_transforms["resize_val"] % 16 == 0
+        ), "resizing must be a multiple of 16 for DINOv3 models (patch size 16)"
 
     assert config.model["pos_embed"] in [
         "pre-trained",
@@ -288,6 +313,9 @@ def sanity_check_config(config):
         "zeros",
         "zeros+fine-tune",
     ], "pos_embed must be one of 'pre-trained', 'fine-tune', 'zeros', or 'zeros+fine-tune'"
+
+    if "dinov3" in config.model["model_name"] and config.model["pos_embed"] != "pre-trained":
+        print("Warning: pos_embed config ignored for DINOv3 (uses RoPE positional encoding)")
 
     assert config.data_transforms["transform_group"] in [
         "C1",

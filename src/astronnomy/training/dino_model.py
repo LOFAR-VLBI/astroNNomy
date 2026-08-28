@@ -160,6 +160,15 @@ class LoRA(nn.Module):
         self.dim = qkv.in_features
         self.alpha = alpha  # Store alpha parameter
 
+    # DINOv3's Attention.compute_attention reads these off whatever sits in the qkv slot
+    @property
+    def in_features(self):
+        return self.qkv.in_features
+
+    @property
+    def out_features(self):
+        return self.qkv.out_features
+
     def forward(self, x) -> torch.Tensor:
         # Compute the original qkv
         qkv = self.qkv(x)  # Shape: (B, N, 3 * org_C)

@@ -1,9 +1,19 @@
+import os
+from pathlib import Path
+
 from torch import nn, binary_cross_entropy_with_logits
 import torch
 from functools import partial
 from torchvision import models
 
 from .dino_model import DINOV2FeatureExtractor
+from .dinov3_model import DINOV3FeatureExtractor
+
+# DINOv3 can only be loaded from a local checkout: unlike DINOv2 its weights are access-gated,
+# so torch.hub cannot fetch them from github. The code comes from the submodule, the weights
+# are downloaded by hand, see the DINOv3 section of the README.
+DINOV3_SUBMODULE = Path(__file__).resolve().parents[3] / "third_party" / "dinov3"
+DINOV3_DOWNLOADS = "https://ai.meta.com/resources/models-and-libraries/dinov3-downloads/"
 
 
 class ImagenetTransferLearning(nn.Module):
@@ -19,6 +29,7 @@ class ImagenetTransferLearning(nn.Module):
         tune_register_tokens: bool = False,
         tune_cls_token: bool = False,
         pos_embed: str = "pre-trained",
+        dinov3_weights: str = None,
         **kwargs,
     ):
         super().__init__()
@@ -27,7 +38,9 @@ class ImagenetTransferLearning(nn.Module):
             get_classifier, dropout_p=dropout_p, num_target_classes=1
         )
 
-        # For saving in the state dict
+        # For saving in the state dict. dinov3_weights is deliberately absent: these kwargs end
+        # up in the run directory name (get_logging_dir) and in the checkpoint, and a machine
+        # specific path in either makes a mess.
         self.kwargs = {
             "model_name": model_name,
             "dropout_p": dropout_p,
@@ -79,6 +92,32 @@ class ImagenetTransferLearning(nn.Module):
             else:
                 self.feature_extractor.eval()
 
+        elif "dinov3" in model_name:
+            self.feature_extractor, num_features = init_dinov3(
+                model_name,
+                use_lora=use_lora,
+                alpha=lora_alpha,
+                rank=lora_rank,
+                weights=dinov3_weights,
+            )
+            if "zeros" in pos_embed:
+                print("Warning: pos_embed config 'zeros' ignored for DINOv3 (uses RoPE positional encoding)")
+            if "fine-tune" in pos_embed:
+                print("Warning: pos_embed config 'fine-tune' ignored for DINOv3 (uses RoPE positional encoding)")
+
+            if tune_register_tokens:
+                if hasattr(self.feature_extractor.encoder, "storage_tokens"):
+                    self.feature_extractor.encoder.storage_tokens.requires_grad_(True)
+                elif hasattr(self.feature_extractor.encoder, "register_tokens"):
+                    self.feature_extractor.encoder.register_tokens.requires_grad_(True)
+            if tune_cls_token:
+                self.feature_extractor.encoder.cls_token.requires_grad_(True)
+
+            if use_lora:
+                self.feature_extractor.train()
+            else:
+                self.feature_extractor.eval()
+
         else:
             self.feature_extractor, num_features = init_cnn(name=model_name, lift=lift)
             self.feature_extractor.eval()
@@ -104,12 +143,12 @@ class ImagenetTransferLearning(nn.Module):
 
     def eval(self):
         self.classifier.eval()
-        if "dinov2" in self.kwargs["model_name"] and self.kwargs["use_lora"]:
+        if ("dinov2" in self.kwargs["model_name"] or "dinov3" in self.kwargs["model_name"]) and self.kwargs["use_lora"]:
             self.feature_extractor.eval()
 
     def train(self):
         self.classifier.train()
-        if "dinov2" in self.kwargs["model_name"] and self.kwargs["use_lora"]:
+        if ("dinov2" in self.kwargs["model_name"] or "dinov3" in self.kwargs["model_name"]) and self.kwargs["use_lora"]:
             self.feature_extractor.train()
 
     def finetuned_state_dict(self):
@@ -174,10 +213,10 @@ def init_dino(model_name, use_lora, rank=16, alpha=32):
     except RuntimeError as e:
          if "internet access is disabled" in str(e):
              print(f"Internet access is disabled. Trying to load model from local cache only.... Use `export TORCH_HUB_OFFLINE=1` if this fails")
+             backbone = torch.hub.load(f"{torch.hub.get_dir()}/facebookresearch_dinov2_main", model_name, source='local')
+             print("Loaded model from local cache.")
          else:
              raise
-         backbone = torch.hub.load(f"{torch.hub.get_dir()}/facebookresearch_dinov2_main", model_name, source='local')
-         print("Loaded model from local cache.")
 
     hidden_dim = backbone.cls_token.shape[-1]
     classifier = nn.Identity()
@@ -191,6 +230,79 @@ def init_dino(model_name, use_lora, rank=16, alpha=32):
     )
 
     return dino_lora, hidden_dim
+
+
+def resolve_dinov3_repo():
+    """
+    Locate the DINOv3 source checkout. Defaults to the bundled submodule; $DINOV3_REPO_DIR
+    overrides it, for a non-editable install or a clone you are modifying.
+    """
+    repo = Path(os.environ.get("DINOV3_REPO_DIR") or DINOV3_SUBMODULE).expanduser()
+    if not (repo / "hubconf.py").exists():
+        raise FileNotFoundError(
+            f"No DINOv3 checkout at '{repo}' (no hubconf.py). Run "
+            "`git submodule update --init third_party/dinov3`, or point $DINOV3_REPO_DIR at "
+            "an existing clone of https://github.com/facebookresearch/dinov3"
+        )
+    return str(repo)
+
+
+def resolve_dinov3_weights(model_name, weights=None):
+    """
+    Locate the manually downloaded checkpoint for `model_name`.
+
+    `weights` may be the .pth itself or a directory holding the downloads, in which case
+    '<model_name>_*.pth' is matched inside it so the upstream hash suffix never has to be spelled
+    out. $DINOV3_WEIGHTS takes over when the configured path does not exist, so a path saved in a
+    checkpoint doesn't pin it to one machine.
+    """
+    candidates = [weights, os.environ.get("DINOV3_WEIGHTS")]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        path = Path(candidate).expanduser()
+        if not path.exists():
+            continue
+        if path.is_file():
+            return str(path)
+
+        pattern = f"{model_name}_*.pth"
+        matches = sorted(path.glob(pattern))
+        if len(matches) == 1:
+            return str(matches[0])
+        raise FileNotFoundError(
+            f"Expected exactly one '{pattern}' in '{path}', found {len(matches)}"
+            + (f": {[m.name for m in matches]}" if matches else f". Download it from {DINOV3_DOWNLOADS}")
+        )
+
+    raise FileNotFoundError(
+        f"No DINOv3 weights for '{model_name}'. Its weights are access-gated: request them at "
+        f"{DINOV3_DOWNLOADS}, download '{model_name}_pretrain_*.pth', and point either the "
+        "'dinov3.weights' config key or $DINOV3_WEIGHTS at the file or its directory "
+        f"(tried: {[c for c in candidates if c]})"
+    )
+
+
+def init_dinov3(model_name, use_lora, rank=16, alpha=32, weights=None):
+    backbone = torch.hub.load(
+        resolve_dinov3_repo(),
+        model_name,
+        source="local",
+        weights=resolve_dinov3_weights(model_name, weights),
+    )
+
+    hidden_dim = backbone.cls_token.shape[-1]
+    classifier = nn.Identity()
+
+    dino3_lora = DINOV3FeatureExtractor(
+        encoder=backbone,
+        decoder=classifier,
+        r=rank,
+        use_lora=use_lora,
+        alpha=alpha,
+    )
+
+    return dino3_lora, hidden_dim
 
 
 def init_cnn(name: str, lift="stack"):

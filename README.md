@@ -3,6 +3,11 @@
 ```shell
 pip install -e  git+https://github.com/LOFAR-VLBI/astroNNomy.git#egg=astroNNomy
 ```
+DINOv3 additionally needs the `third_party/dinov3` submodule, which `pip install` does not fetch.
+Clone with `git clone --recurse-submodules`, or in an existing checkout:
+```shell
+git submodule update --init third_party/dinov3
+```
 
 ## Get training data
 ```shell

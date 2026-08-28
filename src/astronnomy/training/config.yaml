@@ -5,7 +5,7 @@ model:
   use_lora: true
   lora_rank: 32
   lora_alpha: 64
-  tune_register_token: false
+  tune_register_tokens: false
   tune_cls_token: false
   pos_embed: pre-trained
   use_compile: false
@@ -14,6 +14,12 @@ training:
   epochs: 60
   label_smoothing: 0.1
   stochastic_smoothing: false
+
+dinov3:
+  # Directory with the manually downloaded DINOv3 checkpoints (a direct .pth also works).
+  # Overridden by $DINOV3_WEIGHTS. The code itself comes from the third_party/dinov3
+  # submodule; set $DINOV3_REPO_DIR only to point somewhere else.
+  weights: /projects/prjs1845/dinov3_model_weights
 
 dataloader:
   dataset_root: /scratch-shared/CORTEX/public.spider.surfsara.nl/lofarvwf/jdejong/CORTEX/calibrator_selection_robertjan/cnn_data/
