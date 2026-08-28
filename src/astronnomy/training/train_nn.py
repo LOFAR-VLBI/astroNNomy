@@ -8,7 +8,8 @@ from pathlib import Path
 import torch
 from torch import nn, binary_cross_entropy_with_logits
 
-from tqdm import tqdm
+from tqdm import tqdm as tqdm_no_ncols
+tqdm = partial(tqdm_no_ncols, dynamic_ncols=True)
 
 from .models import ImagenetTransferLearning
 from .utils import (

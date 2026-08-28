@@ -172,3 +172,5 @@ grid_search*/
 
 *.png
 *.npydict
+
+*.pth
