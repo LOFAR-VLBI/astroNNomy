@@ -1,0 +1,23 @@
+#!/bin/bash
+#SBATCH --job-name=cortex_resweep
+#SBATCH -p gpu_h100
+#SBATCH -t 03:00:00
+#SBATCH --gpus 1
+#SBATCH --output=out/resweep%A.out
+
+set -e
+
+cd ~/projects/astroNNomy/src/
+
+module load 2023
+source ~/projects/lofar_venv/bin/activate
+
+# the editable install points at a different checkout, so run this repo's code
+export PYTHONPATH=~/projects/astroNNomy/src:$PYTHONPATH
+
+# DINOv3 weights are access-gated and live outside the repo
+export DINOV3_WEIGHTS=/projects/prjs1845/dinov3_model_weights
+
+# Recompute the augmentation sweep for the 36 LoRA runs and overwrite their aug_* metrics.
+# Drop --write for a dry run that only reports what would change.
+python -m astronnomy.training.resweep --write
