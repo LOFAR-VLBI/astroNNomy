@@ -152,43 +152,34 @@ class ImagenetTransferLearning(nn.Module):
             self.feature_extractor.train()
 
     def finetuned_state_dict(self):
-        pretrained_state_dict = {}
-        classifier_state_dict = self.classifier.state_dict()
-        for key, value in classifier_state_dict.items():
-            pretrained_state_dict[f"classifier.{key}"] = value
+        """
+        The subset of the state dict that training actually changed.
 
-        if "dinov2" in self.kwargs["model_name"]:
-            if self.kwargs["use_lora"]:
-                for (
-                    key,
-                    value,
-                ) in self.feature_extractor.encoder.blocks.state_dict().items():
-                    if "qkv.linear" in key:
-                        pretrained_state_dict[
-                            f"feature_extractor.encoder.blocks{key}"
-                        ] = value
+        Keys are filtered out of self.state_dict() rather than assembled by hand, so they
+        always match what load_state_dict() expects. (They used to be built by string
+        concatenation, which dropped the separator before the block index and left every
+        LoRA tensor unloadable.)
+        """
+        kw = self.kwargs
 
-            if self.kwargs["tune_cls_token"]:
-                pretrained_state_dict[f"feature_extractor.encoder.cls_token"] = (
-                    self.feature_extractor.encoder.state_dict()["cls_token"]
-                )
+        def is_tuned(key):
+            if key.startswith(("classifier.", "lift.")):
+                return True
+            if kw["use_lora"] and "qkv.linear" in key:
+                return True
+            if kw["tune_cls_token"] and key.endswith(("cls_token", "class_token")):
+                return True
+            if kw["tune_register_tokens"] and key.endswith(
+                ("storage_tokens", "register_tokens")
+            ):
+                return True
+            if "fine-tune" in kw["pos_embed"] and key.endswith("pos_embed"):
+                return True
+            return False
 
-            if self.kwargs["tune_register_tokens"]:
-                pretrained_state_dict[f"feature_extractor.encoder.register_tokens"] = (
-                    self.feature_extractor.encoder.state_dict()["register_tokens"]
-                )
-
-            if "fine-tune" in self.kwargs["pos_embed"]:
-                pretrained_state_dict[f"feature_extractor.encoder.pos_embed"] = (
-                    self.feature_extractor.encoder.state_dict()["pos_embed"]
-                )
-
-        elif self.kwargs["model_name"] == "vit_l_16":
-            pretrained_state_dict["feature_extractor.class_token"] = (
-                self.feature_extractor.state_dict()["class_token"]
-            )
-
-        return pretrained_state_dict
+        return {
+            key: value for key, value in self.state_dict().items() if is_tuned(key)
+        }
 
 
 def init_vit(model_name):

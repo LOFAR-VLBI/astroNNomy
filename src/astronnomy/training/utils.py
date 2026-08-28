@@ -1,4 +1,5 @@
 import os
+import re
 import torch
 from pathlib import Path
 from functools import partial, lru_cache
@@ -368,6 +369,18 @@ def get_optimizer(parameters: list[torch.Tensor], lr: float, **kwargs):
     return torch.optim.AdamW(parameters, lr=lr, **kwargs)
 
 
+def migrate_legacy_keys(state_dict):
+    """
+    Checkpoints written before the finetuned_state_dict fix name the transformer blocks
+    'blocks0.' instead of 'blocks.0.', so every LoRA tensor in them silently failed to load.
+    The weights themselves are fine; only the names need repairing.
+    """
+    return {
+        re.sub(r"\.blocks(\d+)\.", r".blocks.\1.", key): value
+        for key, value in state_dict.items()
+    }
+
+
 def load_checkpoint(ckpt_path, device="cuda"):
     if os.path.isfile(ckpt_path):
         ckpt_dict = torch.load(ckpt_path, weights_only=False, map_location=device)
@@ -392,7 +405,16 @@ def load_checkpoint(ckpt_path, device="cuda"):
         dinov3_weights=vars(config).get("dinov3", {}).get("weights"),
     ).to(device)
 
-    model.load_state_dict(ckpt_dict["model_state_dict"], strict=False)
+    # strict=False is intended: a checkpoint holds only the finetuned subset, so the frozen
+    # backbone's keys are legitimately missing. An *unexpected* key never is - it means a saved
+    # tensor landed nowhere, which is how the LoRA weights went missing unnoticed.
+    state_dict = migrate_legacy_keys(ckpt_dict["model_state_dict"])
+    result = model.load_state_dict(state_dict, strict=False)
+    if result.unexpected_keys:
+        raise RuntimeError(
+            f"{len(result.unexpected_keys)} key(s) in '{ckpt_path}' matched nothing in the "
+            f"model, e.g. {result.unexpected_keys[:3]}. The checkpoint and the model disagree."
+        )
 
     optim = ckpt_dict.get("optimizer", torch.optim.AdamW)(
         params=[param for param in model.parameters() if param.requires_grad],
