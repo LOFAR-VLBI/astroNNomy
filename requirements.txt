@@ -11,5 +11,6 @@ tensorboard
 scikit-learn
 wandb
 torchmetrics
+termcolor
 dino-finetune @ git+https://github.com/sara-nl/dinov2-finetune.git
 
