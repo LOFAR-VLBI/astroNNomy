@@ -10,6 +10,6 @@ xformers
 tensorboard
 scikit-learn
 wandb
-
+torchmetrics
 dino-finetune @ git+https://github.com/sara-nl/dinov2-finetune.git
 
